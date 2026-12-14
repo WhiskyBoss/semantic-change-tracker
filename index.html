@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>語意變遷追蹤 Semantic Change Tracker</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--card2:#222e45;--ink:#eef2f8;--mut:#a7b4c8;--acc:#ffb454;--acc2:#5fd0c5;--bad:#ff7a7a;--line:#33415e}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:linear-gradient(160deg,#0f1420,#16203a 60%,#1d2a47);color:var(--ink);line-height:1.55}
+header{padding:28px 18px 8px;max-width:1080px;margin:auto}
+h1{margin:0;font-size:clamp(1.5rem,4.5vw,2.4rem)}h1 .en{color:var(--acc);font-size:.55em;display:block;letter-spacing:.06em}
+.sub{color:var(--mut);max-width:760px}
+main{max-width:1080px;margin:auto;padding:14px 18px 30px;display:grid;gap:16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:18px;box-shadow:0 8px 24px rgba(0,0,0,.25)}
+h2{margin:.1em 0 .6em;font-size:1.15rem;color:var(--acc)}
+.controls{display:flex;flex-wrap:wrap;gap:14px;align-items:end}
+label{display:grid;gap:4px;font-size:.85rem;color:var(--mut)}
+select,input[type=range]{accent-color:var(--acc)}
+select,input[type=number]{background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:1rem}
+button{background:var(--acc);color:#221503;border:0;border-radius:10px;padding:9px 16px;font-weight:700;cursor:pointer;font-size:.95rem}
+button.ghost{background:var(--card2);color:var(--ink);border:1px solid var(--line)}
+button:active{transform:translateY(1px)}
+.grid{display:grid;grid-template-columns:1fr;gap:16px}@media(min-width:820px){.grid{grid-template-columns:1.2fr .8fr}}
+canvas{width:100%;height:auto;background:var(--card2);border-radius:12px;border:1px solid var(--line)}
+table{width:100%;border-collapse:collapse;font-size:.92rem}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:left}
+th{color:var(--mut);font-weight:600}.num{text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:10px;background:var(--card2);border-radius:6px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc2),var(--acc))}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chip{background:var(--card2);border:1px solid var(--line);padding:5px 12px;border-radius:999px;font-size:.92rem}
+.chip b{color:var(--acc2);font-variant-numeric:tabular-nums}
+.stats{display:flex;flex-wrap:wrap;gap:18px}.stat b{display:block;font-size:1.35rem;color:var(--acc)}
+.stat span{color:var(--mut);font-size:.82rem}
+.note{color:var(--mut);font-size:.9rem}.warn{color:var(--bad)}
+ol.steps{margin:.4em 0;padding-left:1.4em;color:var(--mut)}ol.steps b{color:var(--ink)}
+footer{max-width:1080px;margin:auto;padding:0 18px 34px;color:var(--mut);font-size:.85rem}
+.periods{display:flex;justify-content:space-between;color:var(--mut);font-size:.8rem;margin-top:2px}
+</style>
+</head>
+<body>
+<header>
+<h1>語意變遷追蹤<span class="en">SEMANTIC CHANGE TRACKER</span></h1>
+<p class="sub">以歷時詞向量追蹤詞義漂移：每個時期各自從<b>合成示意語料</b>建立 PPMI 共現矩陣、做截斷 SVD 得到詞向量，再以穩定「錨點詞」做 <b>Orthogonal Procrustes 對齊</b>，最後用餘弦距離量測漂移。關掉對齊，你會看到「假漂移」有多嚴重。</p>
+</header>
+<main>
+<section class="card">
+<h2>控制</h2>
+<div class="controls">
+<label>目標詞<select id="sel-word"></select></label>
+<label>時期 <span id="period-label"></span><input type="range" id="in-period" min="0" max="4" step="1" value="4"></label>
+<label>向量維度 k<select id="sel-dim"><option>4</option><option>6</option><option selected>8</option><option>10</option></select></label>
+<label>隨機種子<input type="number" id="in-seed" value="42" style="width:90px"></label>
+<label style="display:flex;gap:6px;align-items:center;color:var(--ink)"><input type="checkbox" id="chk-align" checked> Procrustes 對齊</label>
+<label style="display:flex;gap:6px;align-items:center;color:var(--ink)"><input type="checkbox" id="chk-rotate" checked> 模擬獨立訓練的任意旋轉</label>
+<button id="btn-run">重新計算</button>
+</div>
+<div class="periods" id="period-scale"></div>
+<p class="note" id="sense-note"></p>
+</section>
+
+<section class="card">
+<h2>漂移量測</h2>
+<div class="stats">
+<div class="stat"><b id="st-drift">–</b><span>目標詞總漂移 1−cos（首期→末期）</span></div>
+<div class="stat"><b id="st-anchor">–</b><span>錨點詞平均漂移（應接近 0）</span></div>
+<div class="stat"><b id="st-err">–</b><span>對齊殘差 ‖XR−Y‖<sub>F</sub>（錨點，末期）</span></div>
+<div class="stat"><b id="st-rank">–</b><span>目標詞漂移排名</span></div>
+</div>
+</section>
+
+<div class="grid">
+<section class="card">
+<h2>漂移軌跡（相對首期）</h2>
+<canvas id="cv-drift" width="640" height="340"></canvas>
+<p class="note">橘線：目標詞；青線：錨點詞平均。對齊後錨點應貼近 0，目標詞的上升才是真漂移。</p>
+</section>
+<section class="card">
+<h2>最近鄰（<span id="nn-period"></span>）</h2>
+<div class="chips" id="nn-list"></div>
+<h2 style="margin-top:18px">首期最近鄰</h2>
+<div class="chips" id="nn-first"></div>
+<p class="note">鄰居由「自然／動物／食物…」換成「科技」詞彙，就是詞義轉移的指紋。</p>
+</section>
+</div>
+
+<section class="card">
+<h2>全詞彙漂移排行（首期 → 末期）</h2>
+<div style="overflow-x:auto"><table><thead><tr><th>詞</th><th>類型</th><th>語意場變化</th><th class="num">漂移 1−cos</th><th></th></tr></thead><tbody id="rank-body"></tbody></table></div>
+</section>
+
+<section class="card">
+<h2>方法（真實演算法，非示意圖）</h2>
+<ol class="steps">
+<li><b>合成示意語料</b>：每個詞在每個時期有一個「語意場混合比例」（如「雲端」由自然場漸移至科技場）；依混合比例從該場的上下文關鍵詞分布抽樣共現計數（每詞每期 2000 個上下文 token，種子可重現）。錨點詞的混合比例不隨時間變。</li>
+<li><b>PPMI</b>：對共現計數算正點互資訊 PPMI(w,c)=max(0, log P(w,c)/(P(w)P(c)))。</li>
+<li><b>截斷 SVD</b>：對 PPMI·PPMIᵀ 做 Jacobi 特徵分解，取前 k 維 U√Σ 作為詞向量——每個時期獨立計算。</li>
+<li><b>長度正規化</b>：每詞向量先除以其長度（Hamilton 等人的歷時對齊標準前處理），避免詞頻造成的量級差干擾對齊。</li>
+<li><b>任意旋轉</b>：獨立訓練的向量空間只定義到正交變換為止；勾選時每期套用一個隨機正交旋轉模擬此現象（真實歷時語料亦然）。</li>
+<li><b>Procrustes 對齊</b>：以錨點詞求正交矩陣 R 使 ‖XR−Y‖ 最小（M=XᵀY，SVD 後 R=UVᵀ，單邊 Jacobi SVD 實作）。</li>
+<li><b>漂移量測</b>：對齊後 drift=1−cos(v<sub>首期</sub>, v<sub>t</sub>)，並以最近鄰更替佐證。</li>
+</ol>
+<p class="note warn">⚠ 誠實標示：語料為合成示意語料、語意場與混合比例為教學模型設定，數值不可解讀為真實語言史證據；演算法本身（PPMI／SVD／Procrustes／餘弦漂移）為真實實作。</p>
+</section>
+</main>
+<footer><p>免責聲明：本頁為非營利教育用途之教學模型，使用合成示意語料，不代表任何真實語料統計或語言學研究結論。</p></footer>
+
+<script>
+'use strict';
+/* ---------- seeded RNG ---------- */
+function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;var t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+
+/* ---------- synthetic corpus design ---------- */
+var PERIODS=['1900','1930','1960','1990','2020'];
+var FIELDS={
+  '自然':['天空','白雲','山巔','雨水','微風','樹林'],
+  '動物':['尾巴','毛茸茸','洞穴','覓食','爪子','巢穴'],
+  '食物':['果園','甜味','收成','果汁','樹枝','成熟'],
+  '醫療':['發燒','傳染','醫院','症狀','免疫','病患'],
+  '家具':['木頭','桌腳','抽屜','客廳','擦拭','擺放'],
+  '文書':['信封','郵票','寄送','地址','郵差','信紙'],
+  '科技':['伺服器','資料','網路','軟體','螢幕','程式']
+};
+var FIELD_NAMES=Object.keys(FIELDS);
+var CONTEXTS=[];FIELD_NAMES.forEach(function(f){FIELDS[f].forEach(function(c){CONTEXTS.push({word:c,field:f});});});
+/* target words: sense field A -> B, center = period index where mixture crosses 0.5 */
+var TARGETS=[
+ {word:'雲端',from:'自然',to:'科技',center:2.0,note:'「雲端」：天上的雲 → 雲端運算。'},
+ {word:'滑鼠',from:'動物',to:'科技',center:2.1,note:'「滑鼠」：小動物 → 電腦輸入裝置。'},
+ {word:'蘋果',from:'食物',to:'科技',center:2.3,note:'「蘋果」：水果 → 科技公司與其產品。'},
+ {word:'病毒',from:'醫療',to:'科技',center:1.9,note:'「病毒」：病原體 → 電腦病毒。'},
+ {word:'桌面',from:'家具',to:'科技',center:1.8,note:'「桌面」：桌子的面 → 電腦桌面。'},
+ {word:'郵件',from:'文書',to:'科技',center:2.3,note:'「郵件」：紙本信件 → 電子郵件。'}
+];
+var ANCHORS=[
+ {word:'山峰',field:'自然'},{word:'河流',field:'自然'},{word:'小狗',field:'動物'},{word:'小貓',field:'動物'},
+ {word:'麵包',field:'食物'},{word:'果醬',field:'食物'},{word:'醫生',field:'醫療'},{word:'藥物',field:'醫療'},
+ {word:'椅子',field:'家具'},{word:'檯燈',field:'家具'},{word:'信封',field:'文書'},{word:'郵票',field:'文書'},
+ {word:'電腦',field:'科技'},{word:'手機',field:'科技'}
+];
+var CONTROLS=[{word:'鍵盤',field:'科技'},{word:'螢幕',field:'科技'},{word:'伺服器',field:'科技'}];
+var WORDS=TARGETS.map(function(t){return t.word;}).concat(ANCHORS.map(function(a){return a.word;})).concat(CONTROLS.map(function(c){return c.word;}));
+
+/* mixture over fields for a word in a period */
+function mixture(word,period){
+  var m={};FIELD_NAMES.forEach(function(f){m[f]=0.02;});
+  var t=null;TARGETS.forEach(function(x){if(x.word===word)t=x;});
+  if(t){
+    var s=1/(1+Math.exp(-1.1*(period-t.center))); /* sense-B share */
+    m[t.from]+=0.86*(1-s);m[t.to]+=0.86*s;
+  }else{
+    var rec=null;ANCHORS.concat(CONTROLS).forEach(function(x){if(x.word===word)rec=x;});
+    if(!rec)throw new Error('unknown word '+word);
+    m[rec.field]+=0.86;
+  }
+  var sum=0;FIELD_NAMES.forEach(function(f){sum+=m[f];});
+  FIELD_NAMES.forEach(function(f){m[f]/=sum;});
+  return m;
+}
+/* P(context | word, period): field mixture x within-field keyword weights */
+function contextDist(word,period){
+  var m=mixture(word,period),dist=new Array(CONTEXTS.length).fill(0);
+  CONTEXTS.forEach(function(c,i){
+    var kw=FIELDS[c.field],idx=kw.indexOf(c.word);
+    var w=(kw.length-idx); /* earlier keywords more frequent */
+    var tot=kw.length*(kw.length+1)/2;
+    dist[i]=m[c.field]*w/tot;
+  });
+  return dist;
+}
+/* sample co-occurrence counts: rows=words, cols=contexts */
+function buildCounts(seed,tokensPerWord){
+  tokensPerWord=tokensPerWord||2000;
+  var rng=mulberry32(seed);
+  return PERIODS.map(function(_,p){
+    return WORDS.map(function(w){
+      var dist=contextDist(w,p),cum=[],acc=0;
+      dist.forEach(function(d){acc+=d;cum.push(acc);});
+      var row=new Array(CONTEXTS.length).fill(0);
+      for(var i=0;i<tokensPerWord;i++){
+        var r=rng(),lo=0,hi=cum.length-1;
+        while(lo<hi){var mid=(lo+hi)>>1;if(cum[mid]<r)lo=mid+1;else hi=mid;}
+        row[lo]++;
+      }
+      return row;
+    });
+  });
+}
+/* ---------- linear algebra ---------- */
+function ppmi(counts){
+  var R=counts.length,C=counts[0].length,rowSum=new Array(R).fill(0),colSum=new Array(C).fill(0),total=0;
+  for(var i=0;i<R;i++)for(var j=0;j<C;j++){rowSum[i]+=counts[i][j];colSum[j]+=counts[i][j];total+=counts[i][j];}
+  return counts.map(function(row,i){return row.map(function(n,j){
+    if(!n)return 0;
+    var pmi=Math.log((n/total)/((rowSum[i]/total)*(colSum[j]/total)));
+    return Math.max(0,pmi);
+  });});
+}
+function transpose(A){return A[0].map(function(_,j){return A.map(function(r){return r[j];});});}
+function matMul(A,B){
+  var n=A.length,m=B[0].length,k=B.length,out=[];
+  for(var i=0;i<n;i++){out.push(new Array(m).fill(0));for(var x=0;x<k;x++){var a=A[i][x];if(!a)continue;for(var j=0;j<m;j++)out[i][j]+=a*B[x][j];}}
+  return out;
+}
+/* Jacobi eigendecomposition of symmetric matrix; returns {values, vectors} vectors[i]=eigenvector for values[i], sorted desc */
+function jacobiEigen(Ain){
+  var n=Ain.length,A=Ain.map(function(r){return r.slice();});
+  var V=[];for(var i=0;i<n;i++){V.push(new Array(n).fill(0));V[i][i]=1;}
+  for(var sweep=0;sweep<100;sweep++){
+    var off=0;for(var p=0;p<n;p++)for(var q=p+1;q<n;q++)off+=A[p][q]*A[p][q];
+    if(off<1e-24)break;
+    for(var p2=0;p2<n;p2++)for(var q2=p2+1;q2<n;q2++){
+      if(Math.abs(A[p2][q2])<1e-15)continue;
+      var theta=0.5*Math.atan2(2*A[p2][q2],A[q2][q2]-A[p2][p2]);
+      var c=Math.cos(theta),s=Math.sin(theta);
+      for(var k=0;k<n;k++){
+        var akp=A[k][p2],akq=A[k][q2];
+        A[k][p2]=c*akp-s*akq;A[k][q2]=s*akp+c*akq;
+      }
+      for(var k2=0;k2<n;k2++){
+        var apk=A[p2][k2],aqk=A[q2][k2];
+        A[p2][k2]=c*apk-s*aqk;A[q2][k2]=s*apk+c*aqk;
+        var vkp=V[k2][p2],vkq=V[k2][q2];
+        V[k2][p2]=c*vkp-s*vkq;V[k2][q2]=s*vkp+c*vkq;
+      }
+    }
+  }
+  var idx=[];for(var i2=0;i2<n;i2++)idx.push(i2);
+  idx.sort(function(a,b){return A[b][b]-A[a][a];});
+  return {values:idx.map(function(i3){return A[i3][i3];}),
+          vectors:idx.map(function(i3){return V.map(function(r){return r[i3];});})};
+}
+/* truncated SVD embedding U*sqrt(Sigma) via eig of A A^T */
+function embed(ppmiMat,k){
+  var gram=matMul(ppmiMat,transpose(ppmiMat));
+  var eig=jacobiEigen(gram);
+  return ppmiMat.map(function(_,i){
+    var v=[];for(var d=0;d<k;d++)v.push(eig.vectors[d][i]*Math.sqrt(Math.max(0,eig.values[d])));
+    return v;
+  });
+}
+/* one-sided Jacobi SVD of square matrix M -> {U,S,V} with M = U diag(S) V^T */
+function svd(Min){
+  var n=Min.length,A=Min.map(function(r){return r.slice();});
+  var V=[];for(var i=0;i<n;i++){V.push(new Array(n).fill(0));V[i][i]=1;}
+  for(var sweep=0;sweep<100;sweep++){
+    var done=true;
+    for(var p=0;p<n-1;p++)for(var q=p+1;q<n;q++){
+      var app=0,aqq=0,apq=0;
+      for(var k=0;k<n;k++){app+=A[k][p]*A[k][p];aqq+=A[k][q]*A[k][q];apq+=A[k][p]*A[k][q];}
+      if(Math.abs(apq)<=1e-14*Math.sqrt(app*aqq)+1e-300)continue;
+      done=false;
+      var zeta=(aqq-app)/(2*apq),t=Math.sign(zeta||1)/(Math.abs(zeta)+Math.sqrt(1+zeta*zeta));
+      var c=1/Math.sqrt(1+t*t),s=c*t;
+      for(var k2=0;k2<n;k2++){
+        var akp=A[k2][p],akq=A[k2][q];
+        A[k2][p]=c*akp-s*akq;A[k2][q]=s*akp+c*akq;
+        var vkp=V[k2][p],vkq=V[k2][q];
+        V[k2][p]=c*vkp-s*vkq;V[k2][q]=s*vkp+c*vkq;
+      }
+    }
+    if(done)break;
+  }
+  var S=[],U=[];
+  for(var j=0;j<n;j++){
+    var norm=0;for(var k3=0;k3<n;k3++)norm+=A[k3][j]*A[k3][j];
+    norm=Math.sqrt(norm);S.push(norm);
+    U.push(A.map(function(r){return norm>0?r[j]/norm:0;})); /* U columns as arrays */
+  }
+  /* return U as matrix rows */
+  var Umat=[];for(var i2=0;i2<n;i2++){Umat.push(U.map(function(col){return col[i2];}));}
+  return {U:Umat,S:S,V:V};
+}
+/* Orthogonal Procrustes: R minimizing ||X R - Y||_F ; X,Y same shape (anchor rows) */
+function procrustes(X,Y){
+  var M=matMul(transpose(X),Y);
+  var s=svd(M);
+  return matMul(s.U,transpose(s.V));
+}
+function randomOrthogonal(k,rng){
+  var A=[];for(var i=0;i<k;i++){A.push([]);for(var j=0;j<k;j++)A[i].push(rng()*2-1);}
+  /* Gram-Schmidt on columns */
+  var cols=[];for(var j2=0;j2<k;j2++)cols.push(A.map(function(r){return r[j2];}));
+  for(var j3=0;j3<k;j3++){
+    for(var i3=0;i3<j3;i3++){
+      var d=0;for(var x=0;x<k;x++)d+=cols[j3][x]*cols[i3][x];
+      for(var x2=0;x2<k;x2++)cols[j3][x2]-=d*cols[i3][x2];
+    }
+    var nrm=Math.sqrt(cols[j3].reduce(function(a,v){return a+v*v;},0));
+    for(var x3=0;x3<k;x3++)cols[j3][x3]/=nrm;
+  }
+  var Q=[];for(var i4=0;i4<k;i4++)Q.push(cols.map(function(c){return c[i4];}));
+  return Q;
+}
+function cosine(a,b){
+  var d=0,na=0,nb=0;for(var i=0;i<a.length;i++){d+=a[i]*b[i];na+=a[i]*a[i];nb+=b[i]*b[i];}
+  if(na===0||nb===0)return 0;
+  return d/Math.sqrt(na*nb);
+}
+function frobeniusDiff(A,B){
+  var s=0;for(var i=0;i<A.length;i++)for(var j=0;j<A[0].length;j++){var d=A[i][j]-B[i][j];s+=d*d;}
+  return Math.sqrt(s);
+}
+
+/* ---------- pipeline ---------- */
+function computeAll(opts){
+  opts=opts||{};
+  var seed=opts.seed==null?42:opts.seed,k=opts.dim||8;
+  var rotate=opts.rotate!==false,align=opts.align!==false;
+  var counts=buildCounts(seed,opts.tokensPerWord||2000);
+  var raw=counts.map(function(c){return embed(ppmi(c),k).map(function(v){var n=Math.sqrt(v.reduce(function(a,x){return a+x*x;},0))||1;return v.map(function(x){return x/n;});});});
+  var rng=mulberry32(seed*7919+13);
+  var spaces=raw.map(function(E,p){
+    if(!rotate||p===0)return E.map(function(r){return r.slice();});
+    return matMul(E,randomOrthogonal(k,rng));
+  });
+  var anchorIdx=ANCHORS.map(function(a){return WORDS.indexOf(a.word);});
+  var aligned=spaces.map(function(E,p){
+    if(!align||p===0)return E.map(function(r){return r.slice();});
+    var X=anchorIdx.map(function(i){return E[i];});
+    var Y=anchorIdx.map(function(i){return spaces[0][i];});
+    var R=procrustes(X,Y);
+    return matMul(E,R);
+  });
+  var residuals=aligned.map(function(E,p){
+    var X=anchorIdx.map(function(i){return E[i];});
+    var Y=anchorIdx.map(function(i){return aligned[0][i];});
+    return frobeniusDiff(X,Y);
+  });
+  return {seed:seed,dim:k,rotate:rotate,align:align,counts:counts,raw:raw,spaces:spaces,aligned:aligned,residuals:residuals};
+}
+function driftSeries(result,word){
+  var i=WORDS.indexOf(word),base=result.aligned[0][i];
+  return result.aligned.map(function(E){return 1-cosine(base,E[i]);});
+}
+function neighbors(result,word,period,topN){
+  var i=WORDS.indexOf(word),v=result.aligned[period][i];
+  return WORDS.map(function(w,j){return {word:w,sim:cosine(v,result.aligned[period][j])};})
+    .filter(function(x){return x.word!==word;})
+    .sort(function(a,b){return b.sim-a.sim;}).slice(0,topN||6);
+}
+function ranking(result){
+  return WORDS.map(function(w){
+    var s=driftSeries(result,w);
+    var t=null;TARGETS.forEach(function(x){if(x.word===w)t=x;});
+    return {word:w,drift:s[s.length-1],series:s,
+      kind:t?'目標詞':(ANCHORS.some(function(a){return a.word===w;})?'錨點':'對照'),
+      change:t?(t.from+' → '+t.to):'—'};
+  }).sort(function(a,b){return b.drift-a.drift;});
+}
+
+/* ---------- UI ---------- */
+var state={word:'雲端',period:4,result:null};
+function $(id){return document.getElementById(id);}
+function fmt(x){return x.toFixed(3);}
+function render(){
+  var r=state.result;if(!r)return;
+  $('period-label').textContent=PERIODS[state.period];
+  $('nn-period').textContent=PERIODS[state.period];
+  var t=TARGETS.filter(function(x){return x.word===state.word;})[0];
+  $('sense-note').textContent=t?t.note+'（合成示意語料中其語意場混合由「'+t.from+'」漸移至「'+t.to+'」）':'';
+  var series=driftSeries(r,state.word);
+  var anchorAvg=PERIODS.map(function(_,p){
+    var s=0;ANCHORS.forEach(function(a){s+=driftSeries(r,a.word)[p];});
+    return s/ANCHORS.length;
+  });
+  $('st-drift').textContent=fmt(series[series.length-1]);
+  $('st-anchor').textContent=fmt(anchorAvg[anchorAvg.length-1]);
+  $('st-err').textContent=fmt(r.residuals[r.residuals.length-1]);
+  var rank=ranking(r);
+  $('st-rank').textContent='#'+(rank.map(function(x){return x.word;}).indexOf(state.word)+1)+' / '+WORDS.length;
+  $('nn-list').innerHTML=neighbors(r,state.word,state.period).map(function(n){
+    return '<span class="chip">'+n.word+' <b>'+n.sim.toFixed(2)+'</b></span>';}).join('');
+  $('nn-first').innerHTML=neighbors(r,state.word,0).map(function(n){
+    return '<span class="chip">'+n.word+' <b>'+n.sim.toFixed(2)+'</b></span>';}).join('');
+  var maxD=Math.max.apply(null,rank.map(function(x){return x.drift;}))||1;
+  $('rank-body').innerHTML=rank.map(function(x){
+    return '<tr'+(x.word===state.word?' style="color:var(--acc)"':'')+'><td>'+x.word+'</td><td>'+x.kind+'</td><td>'+x.change+
+      '</td><td class="num">'+fmt(x.drift)+'</td><td><div class="bar"><i style="width:'+Math.round(100*x.drift/maxD)+'%"></i></div></td></tr>';
+  }).join('');
+  drawChart(series,anchorAvg);
+}
+function drawChart(series,anchorAvg){
+  var cv=$('cv-drift');if(!cv||!cv.getContext)return;
+  var ctx=cv.getContext('2d');if(!ctx)return;
+  var W=cv.width,H=cv.height,pad=44;
+  ctx.clearRect(0,0,W,H);
+  var maxY=Math.max(0.2,Math.max.apply(null,series.concat(anchorAvg))*1.15);
+  ctx.strokeStyle='#33415e';ctx.fillStyle='#a7b4c8';ctx.font='12px system-ui';
+  for(var g=0;g<=4;g++){
+    var y=H-pad-(H-2*pad)*g/4;
+    ctx.beginPath();ctx.moveTo(pad,y);ctx.lineTo(W-14,y);ctx.stroke();
+    ctx.fillText((maxY*g/4).toFixed(2),6,y+4);
+  }
+  PERIODS.forEach(function(p,i){
+    var x=pad+(W-pad-24)*i/(PERIODS.length-1);
+    ctx.fillText(p,x-14,H-16);
+  });
+  function line(data,color){
+    ctx.strokeStyle=color;ctx.lineWidth=3;ctx.beginPath();
+    data.forEach(function(v,i){
+      var x=pad+(W-pad-24)*i/(data.length-1),y=H-pad-(H-2*pad)*v/maxY;
+      if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+    ctx.fillStyle=color;
+    data.forEach(function(v,i){
+      var x=pad+(W-pad-24)*i/(data.length-1),y=H-pad-(H-2*pad)*v/maxY;
+      ctx.beginPath();ctx.arc(x,y,4,0,7);ctx.fill();
+    });
+  }
+  line(anchorAvg,'#5fd0c5');line(series,'#ffb454');
+  ctx.fillStyle='#ffb454';ctx.fillText(state.word,pad+6,22);
+  ctx.fillStyle='#5fd0c5';ctx.fillText('錨點平均',pad+70,22);
+}
+function run(){
+  state.result=computeAll({seed:parseInt($('in-seed').value,10)||42,
+    dim:parseInt($('sel-dim').value,10),
+    align:$('chk-align').checked,rotate:$('chk-rotate').checked});
+  render();
+}
+function init(){
+  var sel=$('sel-word');
+  TARGETS.forEach(function(t){var o=document.createElement('option');o.value=t.word;o.textContent=t.word;sel.appendChild(o);});
+  sel.value=state.word;
+  $('period-scale').innerHTML=PERIODS.map(function(p){return '<span>'+p+'</span>';}).join('');
+  sel.addEventListener('change',function(){state.word=sel.value;render();});
+  $('in-period').addEventListener('input',function(){state.period=parseInt(this.value,10);render();});
+  $('btn-run').addEventListener('click',run);
+  ['sel-dim','chk-align','chk-rotate'].forEach(function(id){$(id).addEventListener('change',run);});
+  run();
+}
+window.__app={PERIODS:PERIODS,FIELDS:FIELDS,TARGETS:TARGETS,ANCHORS:ANCHORS,CONTROLS:CONTROLS,WORDS:WORDS,CONTEXTS:CONTEXTS,
+  mulberry32:mulberry32,mixture:mixture,contextDist:contextDist,buildCounts:buildCounts,ppmi:ppmi,
+  jacobiEigen:jacobiEigen,embed:embed,svd:svd,procrustes:procrustes,randomOrthogonal:randomOrthogonal,
+  cosine:cosine,matMul:matMul,transpose:transpose,frobeniusDiff:frobeniusDiff,
+  computeAll:computeAll,driftSeries:driftSeries,neighbors:neighbors,ranking:ranking,
+  getState:function(){return state;},run:run,
+  setWord:function(w){state.word=w;$('sel-word').value=w;render();}};
+init();
+</script>
+</body>
+</html>
